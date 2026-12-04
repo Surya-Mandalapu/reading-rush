@@ -4,7 +4,8 @@ const production=process.env.LIVE_QUIZ_REAL==='1',base=process.env.LIVE_QUIZ_URL
 const sdk='https://www.gstatic.com/firebasejs/13.0.0/';
 const source=fs.readFileSync('app/questions.js','utf8'),questions=JSON.parse(source.slice(source.indexOf('['),source.lastIndexOf(']')+1));
 assert.ok(questions.every(q=>/^[a-f0-9]{8}$/.test(q.id)));
-const fixture=[...questions.filter(q=>q.subject==='Reading and Writing'&&q.difficulty==='Easy').slice(0,5),questions.find(q=>q.subject==='Reading and Writing'&&q.difficulty==='Medium'),questions.find(q=>q.type==='numeric'&&q.correct==='403')];
+const numericFixture=questions.find(q=>q.type==='numeric'&&q.correct==='403');
+const fixture=[...questions.filter(q=>q.subject==='Reading and Writing'&&q.difficulty==='Easy').slice(0,30),questions.find(q=>q.subject==='Reading and Writing'&&q.difficulty==='Medium'),...Array.from({length:5},(_,i)=>({...numericFixture,id:`f0f0f00${i}`}))];
 (async()=>{
  const browser=await playwright.chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE});
  const contexts=[],pages=[],errors=[];

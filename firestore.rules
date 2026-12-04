@@ -2,7 +2,11 @@ rules_version = '2';
 // userProgress/{uid}/records/{recordId}: private session/flag/highlight JSON fragments.
 // kind/key/part immutable; parts 1..256, part 0..parts-1; revision UUID;
 // value <=50k chars, deleted bool (tombstone), changedAt local ms, updatedAt server time.
-// rooms/{code}: immutable owner/subject/questionIds/createdAt/expiresAt;
+// rooms/{code}: immutable owner/subject/selection/createdAt/expiresAt;
+// questionIds can change only when the host starts the lobby's first round.
+// selection (optional for legacy rooms): category string <=120, difficulty enum, count 1..20.
+// liveProgress/{uid}: private, append-only questionIds (unique hex IDs, <=5000), updatedAt.
+// rooms/{code}/exclusions/{uid}: lobby snapshot of seen IDs, readable only by self/host.
 // state, round, memberIds, roundPlayers, answeredIds and roundStartedAt drive the game.
 // rounds/{round}: immutable server startedAt, fixed durationSeconds=100, legacy bool.
 // players/{uid}: immutable name (1..24) and joinedAt.
@@ -19,13 +23,27 @@ service cloud.firestore {
   function timed(r){ return r.get('roundStartedAt',null) is timestamp; }
   function withinTime(r){ return timed(r) && request.time >= r.roundStartedAt && request.time < r.roundStartedAt + duration.value(100,'s'); }
   function expiredRound(r){ return timed(r) && request.time >= r.roundStartedAt + duration.value(100,'s'); }
+  function validQuestionIds(ids){
+   return ids is list && ids.size() <= 5000 && ids.toSet().size() == ids.size()
+    && (ids.size() == 0 || (ids.join(',').size() <= 44999 && ids.join(',').matches('^[a-f0-9]{8}(,[a-f0-9]{8})*$')));
+  }
+  function validSeen(d){
+   return d.keys().hasAll(['questionIds','updatedAt']) && d.keys().hasOnly(['questionIds','updatedAt'])
+    && validQuestionIds(d.questionIds) && d.updatedAt == request.time;
+  }
+  function validSelection(r){
+   return !('selection' in r) || (r.selection is map
+    && r.selection.keys().hasAll(['category','difficulty','count']) && r.selection.keys().hasOnly(['category','difficulty','count'])
+    && r.selection.category is string && r.selection.category.size() > 0 && r.selection.category.size() <= 120
+    && r.selection.difficulty in ['All','Easy','Medium','Hard'] && r.selection.count is int && r.selection.count >= 1 && r.selection.count <= 20);
+  }
   function validRoom(r){
    return r.keys().hasAll(['owner','subject','questionIds','state','round','memberIds','roundPlayers','answeredIds','createdAt','expiresAt'])
-    && r.keys().hasOnly(['owner','subject','questionIds','state','round','memberIds','roundPlayers','answeredIds','createdAt','expiresAt','roundStartedAt'])
+    && r.keys().hasOnly(['owner','subject','questionIds','state','round','memberIds','roundPlayers','answeredIds','createdAt','expiresAt','roundStartedAt','selection']) && validSelection(r)
     && (r.get('roundStartedAt',null) == null || r.roundStartedAt is timestamp)
     && r.owner is string && r.owner.size() > 0 && r.owner.size() <= 128
     && r.subject in ['Reading and Writing','Math']
-    && r.questionIds is list && r.questionIds.size() >= 1 && r.questionIds.size() <= 20
+    && r.questionIds is list && r.questionIds.size() >= 1 && r.questionIds.size() <= 20 && r.questionIds.toSet().size() == r.questionIds.size()
     && r.questionIds.join(',').matches('^[a-f0-9]{8}(,[a-f0-9]{8})*$') && r.questionIds.join(',').size() <= 179
     && r.state in ['lobby','question','reveal','finished']
     && r.round is int && r.round >= 0 && r.round < r.questionIds.size()
@@ -83,7 +101,8 @@ service cloud.firestore {
      (n.state == 'finished' && n.diff(old).affectedKeys().hasOnly(['state']))
      || (fresh(old) && (
       (old.state == 'lobby' && n.state == 'lobby' && n.diff(old).affectedKeys().hasOnly(['memberIds']) && old.memberIds.hasAll(n.memberIds))
-      || (old.state == 'lobby' && n.state == 'question' && n.round == 0 && n.memberIds.size() > 0 && n.roundPlayers == n.memberIds && n.answeredIds.size() == 0 && newClock(n) && n.diff(old).affectedKeys().hasOnly(['state','round','roundPlayers','answeredIds','roundStartedAt']))
+      || (old.state == 'lobby' && n.state == 'question' && n.round == 0 && n.memberIds.size() > 0 && n.roundPlayers == n.memberIds && n.answeredIds.size() == 0 && newClock(n) && n.diff(old).affectedKeys().hasOnly(['state','round','roundPlayers','answeredIds','roundStartedAt','questionIds'])
+       && (!('selection' in old) || n.questionIds.size() == old.selection.count))
       || (old.state == 'reveal' && n.state == 'question' && n.round == old.round+1 && n.roundPlayers == n.memberIds && n.answeredIds.size() == 0 && newClock(n) && n.diff(old).affectedKeys().hasOnly(['state','round','roundPlayers','answeredIds','roundStartedAt']))
      ))
     );
@@ -91,6 +110,17 @@ service cloud.firestore {
    allow update: if signed() && validRoom(request.resource.data)
     && (joining(resource.data,request.resource.data) || leaving(resource.data,request.resource.data) || submitting(resource.data,request.resource.data) || revealing(resource.data,request.resource.data) || hosting(resource.data,request.resource.data) || legacyClock(resource.data,request.resource.data));
    allow delete: if owner(resource.data) && resource.data.state == 'finished';
+   match /exclusions/{uid} {
+    allow get: if signed() && (request.auth.uid == uid || owner(room(code)));
+    allow list: if false;
+    function canSave(){return signed() && request.auth.uid == uid && validSeen(request.resource.data)
+     && fresh(afterRoom(code)) && afterRoom(code).state == 'lobby'
+     && (owner(afterRoom(code)) || uid in afterRoom(code).memberIds);}
+    allow create: if canSave();
+    allow update: if canSave() && request.resource.data.questionIds.hasAll(resource.data.questionIds);
+    allow delete: if signed() && (owner(room(code)) || request.auth.uid == uid)
+     && (room(code).state == 'lobby' || (owner(room(code)) && room(code).state == 'finished'));
+   }
    match /players/{uid} {
     allow read: if signed() && access(room(code));
     allow create: if signed() && request.auth.uid == uid && validPlayer(request.resource.data)
@@ -225,6 +255,14 @@ service cloud.firestore {
    allow get: if signed() && statsRoot in ['questionStats','liveQuestionStats'] && questionId.matches('^[a-f0-9]{8}$') && group in ['all','correct','incorrect'];
    allow list: if false;
    allow create, update: if signed() && statsRoot in ['questionStats','liveQuestionStats'] && group in ['all','correct','incorrect'] && hasNewEvent() && validIncrement(request.resource.data);
+   allow delete: if false;
+  }
+  match /liveProgress/{uid} {
+   allow get: if signed() && request.auth.uid == uid;
+   allow list: if false;
+   allow create: if signed() && request.auth.uid == uid && validSeen(request.resource.data);
+   allow update: if signed() && request.auth.uid == uid && validSeen(request.resource.data)
+    && request.resource.data.questionIds.hasAll(resource.data.questionIds);
    allow delete: if false;
   }
   match /userProgress/{uid}/records/{recordId} {

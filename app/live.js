@@ -3,6 +3,7 @@ import {getAuth,signInAnonymously,connectAuthEmulator,setPersistence,browserLoca
 import {getFirestore,connectFirestoreEmulator,doc,collection,getDoc,getDocs,onSnapshot,runTransaction,writeBatch,serverTimestamp,Timestamp,arrayUnion,arrayRemove} from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 import {escapeHTML as esc,numericValue,isCorrect,shuffled,roomCode,LIVE_ROUND_MS,answerPoints} from './live-utils.js';
 
+import {createLiveHistory,freshQuestions} from './live-question-history.js';
 import {roundNotes,saveNotes,livePassage,bindLiveHighlights,liveStreak,revealedStreaks} from './live-study-ui.js';
 
 const root=document.getElementById('live-app'),status=document.getElementById('live-status'),bank=window.QUESTIONS;
@@ -19,7 +20,15 @@ let scoreRound=-1;
 const notesKey=()=>`${code}:${room.createdAt.toMillis()}:${room.round}:${uid}`;
 const selectingPassage=bindLiveHighlights(root);
 let deferredRender;
-let clockStarting=false;
+let clockStarting=false,liveHistory;
+const publishedExclusions=new Set();
+function refreshExclusions(){
+ if(!room||room.state!=='lobby'||!liveHistory||room.owner!==uid&&!room.memberIds.includes(uid))return;
+ const key=code+':'+room.createdAt.toMillis()+':'+liveHistory.ids().length;
+ if(publishedExclusions.has(key))return;publishedExclusions.add(key);
+ liveHistory.publish(code).catch(()=>{publishedExclusions.delete(key);notify('Reconnect to refresh your question history before this quiz starts.',true);});
+}
+function rememberLiveQuestion(){if(liveHistory&&room&&['question','reveal'].includes(room.state))liveHistory.remember(room.questionIds[room.round]).catch(()=>notify('Question history is saved on this device. Reconnect before starting another quiz.',true));}
 const timeExpired=()=>Boolean(room?.roundStartedAt&&Date.now()>=room.roundStartedAt.toMillis()+LIVE_ROUND_MS);
 const settings={subject:'Reading and Writing',category:'All',difficulty:'All',count:10,play:false,name:''};
 const imageList=(paths,label)=>paths.map(src=>`<img class="pdf-img" src="${esc(src)}${label.startsWith('Answer')?'?v=choice-layout-2':''}" alt="${esc(label)}" draggable="false">`).join('');
@@ -41,7 +50,7 @@ function categories(){return [...new Set(bank.filter(q=>q.subject===settings.sub
 function questionPool(){return bank.filter(q=>q.subject===settings.subject&&(settings.category==='All'||q.domain===settings.category)&&(settings.difficulty==='All'||q.difficulty===settings.difficulty));}
 function renderEntry(){
  const invite=location.hash.slice(1).replace(/[^A-Z2-9]/gi,'').toUpperCase().slice(0,6);
- root.innerHTML=`<main class="live-home"><span class="eyebrow">Study together</span><h1>Your next rush.<br>With your people.</h1><p class="muted">Same questions. Private answers. A shared reveal.</p><div class="live-entry-grid"><section class="card"><h2>Join a room</h2><p>Get the code from your host. No account needed.</p><form id="join-room"><label for="join-code">Room code</label><input id="join-code" name="code" maxlength="6" pattern="[A-Za-z2-9]{6}" required autocomplete="off" autocapitalize="characters" value="${esc(invite)}" placeholder="ABC234"><label for="join-name">Your nickname</label><input id="join-name" name="name" maxlength="24" required autocomplete="nickname" placeholder="What should we call you?"><button class="primary" ${busy||!connected?'disabled':''}>Join room →</button></form></section><section class="card"><h2>Host a live quiz</h2><p>Choose a set, share the code, then start when everyone is here.</p><form id="create-room"><label for="live-subject">Subject</label><select id="live-subject"><option>Reading and Writing</option><option>Math</option></select><label for="live-category">Category</label><select id="live-category"><option value="All">All categories</option>${categories().map(d=>`<option ${d===settings.category?'selected':''}>${esc(d)}</option>`).join('')}</select><label for="live-difficulty">Difficulty</label><select id="live-difficulty">${['All','Easy','Medium','Hard'].map(d=>`<option ${d===settings.difficulty?'selected':''}>${d}</option>`).join('')}</select><label for="live-count">Questions</label><select id="live-count">${[5,10,20].map(n=>`<option value="${n}" ${n===settings.count?'selected':''}>${n} questions</option>`).join('')}</select><label class="check live-play"><input id="host-plays" type="checkbox" ${settings.play?'checked':''}>I want to answer too</label><label for="host-name">Host nickname ${settings.play?'':'(optional)'}</label><input id="host-name" maxlength="24" ${settings.play?'required':''} value="${esc(settings.name)}" placeholder="Your nickname"><button class="primary" ${busy||!connected?'disabled':''}>Create room →</button></form></section></div><p class="live-footnote">Up to 20 players · 20 questions · 100–200 points per correct answer<br>Rooms accept new players until the host starts. Answers lock after submission. 100 seconds per question. Faster correct answers earn more points.</p></main>`;
+ root.innerHTML=`<main class="live-home"><span class="eyebrow">Study together</span><h1>Your next rush.<br>With your people.</h1><p class="muted">Same questions. Private answers. A shared reveal.</p><div class="live-entry-grid"><section class="card"><h2>Join a room</h2><p>Get the code from your host. No account needed.</p><form id="join-room"><label for="join-code">Room code</label><input id="join-code" name="code" maxlength="6" pattern="[A-Za-z2-9]{6}" required autocomplete="off" autocapitalize="characters" value="${esc(invite)}" placeholder="ABC234"><label for="join-name">Your nickname</label><input id="join-name" name="name" maxlength="24" required autocomplete="nickname" placeholder="What should we call you?"><button class="primary" ${busy||!connected?'disabled':''}>Join room →</button></form></section><section class="card"><h2>Host a live quiz</h2><p>Choose a set, share the code, then start when everyone is here.</p><form id="create-room"><label for="live-subject">Subject</label><select id="live-subject"><option>Reading and Writing</option><option>Math</option></select><label for="live-category">Category</label><select id="live-category"><option value="All">All categories</option>${categories().map(d=>`<option ${d===settings.category?'selected':''}>${esc(d)}</option>`).join('')}</select><label for="live-difficulty">Difficulty</label><select id="live-difficulty">${['All','Easy','Medium','Hard'].map(d=>`<option ${d===settings.difficulty?'selected':''}>${d}</option>`).join('')}</select><label for="live-count">Questions</label><select id="live-count">${[5,10,20].map(n=>`<option value="${n}" ${n===settings.count?'selected':''}>${n} questions</option>`).join('')}</select><label class="check live-play"><input id="host-plays" type="checkbox" ${settings.play?'checked':''}>I want to answer too</label><label for="host-name">Host nickname ${settings.play?'':'(optional)'}</label><input id="host-name" maxlength="24" ${settings.play?'required':''} value="${esc(settings.name)}" placeholder="Your nickname"><button class="primary" ${busy||!connected?'disabled':''}>Create room →</button></form></section></div><p class="live-footnote">Up to 20 players · 20 questions · 100–200 points per correct answer<br>Questions are new to everyone in the room. If a category runs out, broaden your filters. Rooms accept new players until the host starts. Answers lock after submission. 100 seconds per question. Faster correct answers earn more points.</p></main>`;
  document.getElementById('live-subject').value=settings.subject;
 }
 function roster(){
@@ -49,7 +58,7 @@ function roster(){
 }
 function roomHeading(){return `<div class="live-room-heading"><div><span class="eyebrow">${esc(room.subject)} · Live Quiz</span><h1>${room.state==='lobby'?'Your room is ready.':room.state==='finished'?'Every round is progress.':`Question ${room.round+1} of ${room.questionIds.length}`}</h1></div><div class="room-code-block"><span>ROOM CODE</span><strong id="room-code">${code}</strong><button data-live-action="copy">Copy invite link</button></div></div>`;}
 function renderLobby(){
- return `<main class="live-room">${roomHeading()}<div class="live-lobby-grid"><section class="card"><h2>Who's in? <span class="muted">${room.memberIds.length}/20</span></h2><ul class="live-roster">${roster()||'<li class="muted">Waiting for your first player…</li>'}</ul></section><section class="card"><h2>${isHost()?'Ready when you are.':'Make yourself comfortable.'}</h2><p>${room.questionIds.length} ${esc(room.subject)} questions · ${esc([...new Set(room.questionIds.map(id=>byId.get(id)?.difficulty).filter(Boolean))].join(' / '))}. Everyone sees the same question and answers privately.</p><p class="muted">Each question has 100 seconds. Once everyone answers or time runs out, the room reveals each player's choice and whether it was correct. The host can reveal early if someone is away.</p>${isHost()?`<button class="primary" data-live-action="start" ${busy||!room.memberIds.length||!connected?'disabled':''}>Start quiz →</button><p class="muted">${room.memberIds.includes(uid)?'You are playing too.':'You are hosting as a spectator.'}</p>`:'<p class="waiting-label" role="status">Waiting for the host to start…</p>'}<button data-live-action="leave">${isHost()?'Close room':'Leave lobby'}</button></section></div></main>`;
+ return `<main class="live-room">${roomHeading()}<div class="live-lobby-grid"><section class="card"><h2>Who's in? <span class="muted">${room.memberIds.length}/20</span></h2><ul class="live-roster">${roster()||'<li class="muted">Waiting for your first player…</li>'}</ul></section><section class="card"><h2>${isHost()?'Ready when you are.':'Make yourself comfortable.'}</h2><p>${room.questionIds.length} ${esc(room.subject)} questions · ${esc([...new Set(room.questionIds.map(id=>byId.get(id)?.difficulty).filter(Boolean))].join(' / '))}. Everyone sees the same question and answers privately. The final set is chosen at the start, excluding questions already seen by anyone in the room.</p><p class="muted">Each question has 100 seconds. Once everyone answers or time runs out, the room reveals each player's choice and whether it was correct. The host can reveal early if someone is away.</p>${isHost()?`<button class="primary" data-live-action="start" ${busy||!room.memberIds.length||!connected?'disabled':''}>Start quiz →</button><p class="muted">${room.memberIds.includes(uid)?'You are playing too.':'You are hosting as a spectator.'}</p>`:'<p class="waiting-label" role="status">Waiting for the host to start…</p>'}<button data-live-action="leave">${isHost()?'Close room':'Leave lobby'}</button></section></div></main>`;
 }
 function currentResults(q){
  return `<section class="card live-reveal"><span class="eyebrow">The reveal</span><h2>Correct answer: ${esc(q.correct)}</h2><p class="muted">Every submitted answer is now visible.</p><ul class="answer-reveal-list">${room.roundPlayers.map(id=>{const p=players.find(p=>p.uid===id),answer=responses.find(a=>a.uid===id),correct=isCorrect(q,answer?.answer);return `<li class="${correct?'answer-right':'answer-wrong'}"><span>${esc(p?.name||'Player')}${id===uid?' (you)':''}</span><strong>${answer?esc(answer.answer):'No answer'}</strong><span>${correct?'✓ Correct':answer?'✕ Incorrect':'— Unanswered'} · +${answerPoints(q,answer,roundClocks.get(room.round))} pts</span></li>`;}).join('')}</ul><details><summary>Show explanation</summary>${imageList(q.explanation,'College Board answer explanation')}</details></section>`;
@@ -63,7 +72,7 @@ function renderQuestion(){
  const revealing=room.state==='reveal',participant=room.roundPlayers.includes(uid),answered=hasAnswered(),locked=answered||revealing||!participant||busy||!connected||!room.roundStartedAt||timeExpired();
  const scratch=roundNotes(notesKey());
  const choiceView=q.type==='numeric'?`<div class="card"><label for="live-answer"><b>Your answer</b></label><p class="muted">Enter a number, decimal, or fraction.</p><input id="live-answer" maxlength="80" autocomplete="off" value="${esc(ownResponse?.answer||selection)}" ${locked?'disabled':''} aria-describedby="live-answer-hint"><small id="live-answer-hint">Examples: 12, -0.5, 2/3</small></div>`:`<div class="choices">${'ABCD'.split('').map(k=>`<div class="choice-row"><button data-live-choice="${k}" class="choice ${!revealing&&scratch.eliminated.has(k)?'eliminated':''} ${selection===k||ownResponse?.answer===k?'chosen':''} ${revealing&&q.correct===k?'correct':''}" ${locked?'disabled':''} aria-pressed="${selection===k||ownResponse?.answer===k}" aria-label="Answer ${k}"><span class="letter">${k}</span><div class="choice-content">${imageList(q.choices[k],'Answer choice '+k)}</div></button>${!revealing&&participant?`<button data-live-eliminate="${k}" class="eliminate" ${locked?'disabled':''} aria-pressed="${scratch.eliminated.has(k)}" aria-label="${scratch.eliminated.has(k)?'Restore':'Cross out'} answer ${k}">${scratch.eliminated.has(k)?'↶':'⊘'}</button>`:''}</div>`).join('')}</div>`;
- return `<div class="live-game"><div class="live-room live-game-head">${roomHeading()}<div class="live-round-status">${revealing?'':'<span id="live-timer" class="live-timer" role="timer" aria-label="Time remaining"></span>'}${room.memberIds.includes(uid)?liveStreak(streaks.get(uid)||0):''}<span role="status">${revealing?'Answers revealed':`${room.answeredIds.length} / ${room.roundPlayers.length} answered`}</span>${isHost()?`<div class="toolbar">${revealing?`<button class="primary" data-live-action="next" ${busy||!connected?'disabled':''}>${room.round+1===room.questionIds.length?'Finish quiz':'Next question →'}</button>`:`<button data-live-action="reveal" ${busy||!connected?'disabled':''}>Reveal now</button>`}<button data-live-action="end">End quiz</button></div>`:''}</div></div><section class="study"><p class="muted">${esc(q.skill)} · ${esc(q.difficulty)} · ID ${esc(q.id)}</p><div class="paper passage">${livePassage(q,notesKey())}</div><div class="live-answer-area">${revealing?(responsesReady?`${q.type!=='numeric'?choiceView:''}${currentResults(q)}`:'<p class="waiting-label" role="status">Loading the reveal…</p>'):participant?`${choiceView}<button class="primary live-submit" data-live-action="answer" ${locked||!validSelection(q)?'disabled':''}>${answered?'Answer submitted ✓':timeExpired()?"Time’s up":busy?'Submitting…':'Lock in answer'}</button><p class="muted live-answer-note" role="status">${answered?'Your answer is private until the reveal. Waiting for the others…':'Your answer locks when you submit. Nobody else can see it before the reveal.'}</p>`:`${q.type!=='numeric'?choiceView:''}<div class="card"><h2>Everyone is thinking.</h2><p class="muted">You are hosting as a spectator. Player choices stay hidden until the reveal.</p></div>`}</div>${revealing?leaderboard():`<details class="card live-roster-card"><summary>Players · ${room.roundPlayers.length}</summary><ul class="live-roster">${roster()}</ul></details>`}${revealing&&!isHost()?'<p class="waiting-label" role="status">Waiting for the host to continue…</p>':''}</section></div>`;
+ return `<div class="live-game"><div class="live-room live-game-head">${roomHeading()}<div class="live-round-status">${q.subject==='Math'?'<button data-calculator-toggle aria-expanded="false" aria-controls="dosprep-calculator">▦ Calculator</button>':''}${revealing?'':'<span id="live-timer" class="live-timer" role="timer" aria-label="Time remaining"></span>'}${room.memberIds.includes(uid)?liveStreak(streaks.get(uid)||0):''}<span role="status">${revealing?'Answers revealed':`${room.answeredIds.length} / ${room.roundPlayers.length} answered`}</span>${isHost()?`<div class="toolbar">${revealing?`<button class="primary" data-live-action="next" ${busy||!connected?'disabled':''}>${room.round+1===room.questionIds.length?'Finish quiz':'Next question →'}</button>`:`<button data-live-action="reveal" ${busy||!connected?'disabled':''}>Reveal now</button>`}<button data-live-action="end">End quiz</button></div>`:''}</div></div><section class="study"><p class="muted">${esc(q.skill)} · ${esc(q.difficulty)} · ID ${esc(q.id)}</p><div class="paper passage">${livePassage(q,notesKey())}</div><div class="live-answer-area">${revealing?(responsesReady?`${q.type!=='numeric'?choiceView:''}${currentResults(q)}`:'<p class="waiting-label" role="status">Loading the reveal…</p>'):participant?`${choiceView}<button class="primary live-submit" data-live-action="answer" ${locked||!validSelection(q)?'disabled':''}>${answered?'Answer submitted ✓':timeExpired()?"Time’s up":busy?'Submitting…':'Lock in answer'}</button><p class="muted live-answer-note" role="status">${answered?'Your answer is private until the reveal. Waiting for the others…':'Your answer locks when you submit. Nobody else can see it before the reveal.'}</p>`:`${q.type!=='numeric'?choiceView:''}<div class="card"><h2>Everyone is thinking.</h2><p class="muted">You are hosting as a spectator. Player choices stay hidden until the reveal.</p></div>`}</div>${revealing?leaderboard():`<details class="card live-roster-card"><summary>Players · ${room.roundPlayers.length}</summary><ul class="live-roster">${roster()}</ul></details>`}${revealing&&!isHost()?'<p class="waiting-label" role="status">Waiting for the host to continue…</p>':''}</section></div>`;
 }
 function render(){
  clearTimeout(deferredRender);
@@ -142,7 +151,7 @@ function watch(codeToWatch){
   if(snapshot.metadata.hasPendingWrites||snapshot.metadata.fromCache)return;
   if(!snapshot.exists()){forgetRoom();notify('This room has closed. You can create or join another one.');return;}
   const next=snapshot.data();if(next.owner!==uid&&!next.memberIds.includes(uid)){forgetRoom();notify('You left this room or the host removed you.');return;}
-  if(room?.round!==next.round)selection='';room=next;
+  if(room?.round!==next.round)selection='';room=next;rememberLiveQuestion();refreshExclusions();
   if(room.expiresAt.toMillis()<=Date.now()&&!isHost()){forgetRoom();notify('This room has expired.');return;}
   watchAnswers();render();if(['reveal','finished'].includes(room.state))loadScores();else {ensureRoundClock();maybeReveal();}
  },error=>{forgetRoom();report(error);}));
@@ -153,31 +162,42 @@ async function maybeReveal(){
  autoRevealing=true;try{await changeRoom('auto-reveal');}catch(error){if(error.code!=='permission-denied')report(error);}finally{autoRevealing=false;}
 }
 async function changeRoom(action){
+ if(action==='start'){await liveHistory.load();await liveHistory.publish(code);}
  const ref=roomRef();await runTransaction(db,async transaction=>{
   const snapshot=await transaction.get(ref);if(!snapshot.exists())throw Error('The room has closed.');const r=snapshot.data();
   if(action==='auto-reveal'){
    if(r.state==='question'&&r.roundPlayers.length&&(r.answeredIds.length===r.roundPlayers.length||(r.roundStartedAt&&Date.now()>=r.roundStartedAt.toMillis()+LIVE_ROUND_MS)))transaction.update(ref,{state:'reveal'});return;
   }
-  const startRound=(round,legacy=false)=>{
-   transaction.update(ref,legacy?{roundStartedAt:serverTimestamp()}:{state:'question',round,roundPlayers:r.memberIds,answeredIds:[],roundStartedAt:serverTimestamp()});
+  const startRound=(round,legacy=false,questionIds=null)=>{
+   transaction.update(ref,legacy?{roundStartedAt:serverTimestamp()}:{state:'question',round,roundPlayers:r.memberIds,answeredIds:[],roundStartedAt:serverTimestamp(),...(questionIds?{questionIds}:{})});
    transaction.set(doc(ref,'rounds',String(round)),{round,startedAt:serverTimestamp(),durationSeconds:100,legacy});
   };
   if(action==='clock'){if(r.state==='question'&&!r.roundStartedAt)startRound(r.round,true);return;}
   if(r.owner!==uid)throw Error('Only the host can do that.');
-  if(action==='start'){if(r.state!=='lobby'||!r.memberIds.length)throw Error('Wait for at least one player to join.');startRound(0);}
+  if(action==='start'){
+   if(r.state!=='lobby'||!r.memberIds.length)throw Error('Wait for at least one player to join.');
+   const people=[...new Set([r.owner,...r.memberIds])],snapshots=await Promise.all(people.map(id=>transaction.get(doc(db,'rooms',code,'exclusions',id))));
+   if(snapshots.some(snapshot=>!snapshot.exists()))throw Error('A player has not shared their question history yet. Ask everyone to refresh this page and rejoin before starting.');
+   const excluded=new Set(snapshots.flatMap(snapshot=>snapshot.data()?.questionIds||[]));
+   const candidates=r.selection?freshQuestions(bank,{subject:r.subject,...r.selection},excluded):r.questionIds.filter(id=>!excluded.has(id)).map(id=>byId.get(id)).filter(Boolean);
+   const count=r.selection?.count||r.questionIds.length;
+   if(candidates.length<count)throw Error(`Only ${candidates.length} unseen questions remain for everyone in these filters. Create a new room with broader filters or fewer questions.`);
+   startRound(0,false,shuffled(candidates).slice(0,count).map(q=>q.id));
+  }
   else if(action==='reveal'){if(r.state!=='question')return;transaction.update(ref,{state:'reveal'});}
   else if(action==='next'){if(r.state!=='reveal')return;if(r.round+1===r.questionIds.length)transaction.update(ref,{state:'finished'});else startRound(r.round+1);}
   else if(action==='end')transaction.update(ref,{state:'finished'});
  });
 }
 async function createRoom(){
- const pool=questionPool();if(!pool.length)throw Error('No questions match these filters.');
+ const seen=await liveHistory.load(),pool=freshQuestions(bank,settings,seen);if(pool.length<settings.count)throw Error(`Only ${pool.length} unseen questions match these filters. Choose fewer questions or broader filters.`);
  const name=settings.name.trim();if(settings.play&&!name)throw Error('Enter your nickname to play.');
  for(let attempt=0;attempt<5;attempt++){
   const generated=roomCode(),ref=doc(db,'rooms',generated);
   const created=await runTransaction(db,async transaction=>{
    if((await transaction.get(ref)).exists())return false;
-   transaction.set(ref,{owner:uid,subject:settings.subject,questionIds:shuffled(pool).slice(0,settings.count).map(q=>q.id),state:'lobby',round:0,roundStartedAt:null,memberIds:settings.play?[uid]:[],roundPlayers:[],answeredIds:[],createdAt:serverTimestamp(),expiresAt:Timestamp.fromMillis(Date.now()+23*60*60*1000)});
+   transaction.set(ref,{owner:uid,subject:settings.subject,selection:{category:settings.category,difficulty:settings.difficulty,count:settings.count},questionIds:shuffled(pool).slice(0,settings.count).map(q=>q.id),state:'lobby',round:0,roundStartedAt:null,memberIds:settings.play?[uid]:[],roundPlayers:[],answeredIds:[],createdAt:serverTimestamp(),expiresAt:Timestamp.fromMillis(Date.now()+23*60*60*1000)});
+   transaction.set(doc(db,'rooms',generated,'exclusions',uid),{questionIds:seen,updatedAt:serverTimestamp()});
    if(settings.play)transaction.set(doc(db,'rooms',generated,'players',uid),{name,joinedAt:serverTimestamp()});return true;
   });if(created){watch(generated);return;}
  }throw Error('Could not create a room code. Try again.');
@@ -185,12 +205,12 @@ async function createRoom(){
 async function joinRoom(joinCode,name){
  joinCode=joinCode.replace(/\s/g,'').toUpperCase();name=name.trim();
  if(!/^[A-HJ-NP-Z2-9]{6}$/.test(joinCode)||!name||name.length>24)throw Error('Enter a six-character room code and a nickname.');
- const ref=doc(db,'rooms',joinCode);
+ const seen=await liveHistory.load(),ref=doc(db,'rooms',joinCode);
  const snapshot=await getDoc(ref);if(!snapshot.exists())throw Error('No room has that code. Check it with your host.');const r=snapshot.data();
  if(r.owner!==uid&&!r.memberIds.includes(uid)){
   if(r.state!=='lobby')throw Error('This quiz has already started. Join the next room.');
   if(r.memberIds.length>=20)throw Error('This room is full (20 players).');
-  const batch=writeBatch(db);batch.update(ref,{memberIds:arrayUnion(uid)});batch.set(doc(db,'rooms',joinCode,'players',uid),{name,joinedAt:serverTimestamp()});await batch.commit();
+  const batch=writeBatch(db);batch.update(ref,{memberIds:arrayUnion(uid)});batch.set(doc(db,'rooms',joinCode,'players',uid),{name,joinedAt:serverTimestamp()});batch.set(doc(db,'rooms',joinCode,'exclusions',uid),{questionIds:seen,updatedAt:serverTimestamp()});await batch.commit();
  }watch(joinCode);
 }
 async function submitAnswer(){
@@ -204,13 +224,13 @@ async function submitAnswer(){
 }
 async function removePlayer(playerUid){
  if(room.state!=='lobby')throw Error('Players can leave only in the lobby.');
- const batch=writeBatch(db);batch.update(roomRef(),{memberIds:arrayRemove(playerUid)});batch.delete(doc(db,'rooms',code,'players',playerUid));await batch.commit();if(playerUid===uid)forgetRoom();
+ const batch=writeBatch(db);batch.update(roomRef(),{memberIds:arrayRemove(playerUid)});batch.delete(doc(db,'rooms',code,'players',playerUid));batch.delete(doc(db,'rooms',code,'exclusions',playerUid));await batch.commit();if(playerUid===uid)forgetRoom();
 }
 async function deleteRoom(){
  if(!isHost()||room.state!=='finished')return;
  const activeCode=code,memberDocs=await getDocs(collection(db,'rooms',code,'players'));
  const roundDocs=await Promise.all(Array.from({length:room.round+1},(_,i)=>getDocs(collection(db,'rooms',code,'rounds',String(i),'answers'))));
- const batch=writeBatch(db);memberDocs.forEach(d=>batch.delete(d.ref));roundDocs.forEach((snapshot,i)=>{snapshot.forEach(d=>batch.delete(d.ref));batch.delete(doc(db,'rooms',activeCode,'rounds',String(i)));});batch.delete(doc(db,'rooms',activeCode));await batch.commit();forgetRoom();notify('Room and submitted answers deleted.');
+ const batch=writeBatch(db);memberDocs.forEach(d=>batch.delete(d.ref));roundDocs.forEach((snapshot,i)=>{snapshot.forEach(d=>batch.delete(d.ref));batch.delete(doc(db,'rooms',activeCode,'rounds',String(i)));});[...new Set([room.owner,...room.memberIds])].forEach(id=>batch.delete(doc(db,'rooms',activeCode,'exclusions',id)));batch.delete(doc(db,'rooms',activeCode));await batch.commit();forgetRoom();notify('Room and submitted answers deleted.');
 }
 async function act(task){if(busy)return;if(!connected){notify('Reconnect to continue.',true);return;}busy=true;notify('');render();try{await task();}catch(error){report(error);}finally{busy=false;render();}}
 root.addEventListener('submit',event=>{
@@ -247,10 +267,10 @@ root.addEventListener('click',event=>{
  if(action==='back')forgetRoom();
 });
 window.addEventListener('offline',()=>{connected=false;notify('You are offline. Your submitted answer is saved; reconnect to continue.',true);render();});
-window.addEventListener('online',()=>{connected=true;notify('Connection restored.');render();});
+window.addEventListener('online',()=>{connected=true;liveHistory?.retry().catch(()=>{});notify('Connection restored.');render();});
 async function initialize(){
  try{
-  await setPersistence(auth,browserLocalPersistence);await auth.authStateReady();if(!auth.currentUser)await signInAnonymously(auth);uid=auth.currentUser.uid;
+  await setPersistence(auth,browserLocalPersistence);await auth.authStateReady();if(!auth.currentUser)await signInAnonymously(auth);uid=auth.currentUser.uid;liveHistory=createLiveHistory(db,uid,bank.map(q=>q.id));await liveHistory.load();
   let previous='';try{previous=localStorage.getItem('dosprep-live-room')||'';}catch{}
   const invited=location.hash.slice(1).toUpperCase(),restore=invited||previous;
   if(/^[A-HJ-NP-Z2-9]{6}$/.test(restore)){
