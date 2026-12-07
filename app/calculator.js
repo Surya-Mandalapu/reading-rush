@@ -1,12 +1,34 @@
 (()=>{
  let panel,opened=false,mode='graphing',geometry=null,gesture=null,maximized=false,restoreGeometry;
  const frames=new Map(),minimum=()=>({w:Math.min(320,innerWidth-16),h:Math.min(360,innerHeight-16)});
+ function examLayout(visible){
+  const exam=document.querySelector('.bb-exam');if(!exam)return;
+  exam.classList.toggle('bb-calculator-open',Boolean(visible&&!maximized));
+  exam.classList.toggle('bb-calculator-adjusting',Boolean(gesture));
+  if(!visible||maximized||!geometry)return;
+  let left=0,right=0,bottom=0;
+  if(innerWidth<1000){const footer=exam.querySelector('.bb-footer')?.getBoundingClientRect().height||65;bottom=innerHeight-footer-geometry.y+12;}
+  else if(geometry.x>=innerWidth-geometry.x-geometry.w)right=innerWidth-geometry.x+12;
+  else left=geometry.x+geometry.w+12;
+  exam.style.setProperty('--calculator-question-left',left+'px');exam.style.setProperty('--calculator-question-right',right+'px');exam.style.setProperty('--calculator-question-bottom',bottom+'px');
+ }
  function fit(){
   if(!geometry)geometry={w:Math.min(720,innerWidth-24),h:Math.min(600,innerHeight-100),x:Math.max(12,innerWidth-744),y:Math.min(88,innerHeight/5)};
   const min=minimum();geometry.w=Math.max(min.w,Math.min(geometry.w,innerWidth-16));geometry.h=Math.max(min.h,Math.min(geometry.h,innerHeight-16));
   geometry.x=Math.max(8,Math.min(geometry.x,innerWidth-geometry.w-8));geometry.y=Math.max(8,Math.min(geometry.y,innerHeight-geometry.h-8));
   if(maximized)Object.assign(geometry,{x:8,y:8,w:innerWidth-16,h:innerHeight-16});
+  else if(opened&&document.querySelector('.bb-exam')){
+   if(innerWidth<1000){
+    const exam=document.querySelector('.bb-exam'),header=exam.querySelector('.bb-header')?.getBoundingClientRect().height||80,footer=exam.querySelector('.bb-footer')?.getBoundingClientRect().height||65;
+    geometry.w=innerWidth-16;geometry.x=8;geometry.h=Math.min(geometry.h,Math.max(240,(innerHeight-header-footer)*.48));geometry.y=innerHeight-footer-geometry.h-8;
+   }else{
+    geometry.w=Math.min(geometry.w,innerWidth-400);
+    geometry.x=Math.min(geometry.x,innerWidth-geometry.w-8);
+    if(Math.max(geometry.x,innerWidth-geometry.x-geometry.w)<380)geometry.x=geometry.x+geometry.w/2>=innerWidth/2?innerWidth-geometry.w-8:8;
+   }
+  }
   if(panel){Object.assign(panel.style,{left:geometry.x+'px',top:geometry.y+'px',width:geometry.w+'px',height:geometry.h+'px'});const button=panel.querySelector('[data-calc-maximize]');button.setAttribute('aria-label',maximized?'Restore calculator size':'Maximize calculator');button.title=button.getAttribute('aria-label');}
+  examLayout(opened&&Boolean(document.querySelector('[data-calculator-toggle]'))&&!document.querySelector('dialog[open]'));
  }
  function select(next){
   mode=next;
@@ -54,11 +76,12 @@
     Object.assign(geometry,{x:left,y:top,w:right-left,h:bottom-top});
    }fit();
   });
-  const end=()=>{gesture=null;panel.classList.remove('calculator-moving');};panel.addEventListener('pointerup',end);panel.addEventListener('pointercancel',end);panel.addEventListener('lostpointercapture',end);
+  const end=()=>{gesture=null;panel.classList.remove('calculator-moving');sync();};panel.addEventListener('pointerup',end);panel.addEventListener('pointercancel',end);panel.addEventListener('lostpointercapture',end);
  }
  function sync(){
   const buttons=[...document.querySelectorAll('[data-calculator-toggle]')],visible=opened&&buttons.length&&!document.querySelector('dialog[open]');
   if(panel)panel.hidden=!visible;
+  examLayout(visible);
   buttons.forEach(button=>{const expanded=String(Boolean(visible));if(button.getAttribute('aria-expanded')!==expanded)button.setAttribute('aria-expanded',expanded);button.setAttribute('aria-controls','dosprep-calculator');});
  }
  function close(){opened=false;sync();document.querySelector('[data-calculator-toggle]')?.focus();}
