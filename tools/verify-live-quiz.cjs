@@ -12,7 +12,7 @@ const fixture=[...questions.filter(q=>q.subject==='Reading and Writing'&&q.diffi
  async function newPlayer(){
   const context=await browser.newContext({viewport:{width:1440,height:1000}});contexts.push(context);await context.addInitScript(production=>{window.DOSPREP_TEST_MODE=production;},production);
   if(!production)await context.route('**/site-config.js',route=>route.fulfill({contentType:'application/javascript',body:fs.readFileSync('app/site-config.js','utf8')+'\nwindow.DOSPREP_CONFIG={...window.DOSPREP_CONFIG,liveEmulator:true,authEmulator:true};'}));
-  if(!production)await context.route('**/questions.js',route=>route.fulfill({contentType:'application/javascript',body:'window.QUESTIONS='+JSON.stringify(fixture)+';'}));
+  if(!production)await context.route('**/question-index.js',route=>route.fulfill({contentType:'application/javascript',body:'window.QUESTIONS='+JSON.stringify(fixture)+';'}));
   const page=await context.newPage();pages.push(page);page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')console.log('Browser:',m.text().slice(0,450));});
   page.on('response',async response=>{if(response.status()>=400&&response.url().includes('127.0.0.1:8080'))console.log('Database:',(await response.text()).slice(0,1600));});
   await page.goto(pages.length===2&&process.env.LIVE_QUIZ_SECOND_URL?process.env.LIVE_QUIZ_SECOND_URL:base);await page.waitForSelector('#create-room', {timeout:30000});
@@ -43,6 +43,7 @@ const fixture=[...questions.filter(q=>q.subject==='Reading and Writing'&&q.diffi
   },{operation,args,sdk});
  }
  async function denied(page,operation,args){const result=await raw(page,operation,args);assert.equal(result.allowed,false,operation+' must be denied');assert.equal(result.code,'permission-denied',operation);}
+ async function clickLive(page,action){const button=page.locator(`[data-live-action="${action}"]`);if(!await button.isVisible())await page.locator('.bb-header [data-bb-toggle=bb-more]').click();await button.click();}
  async function join(page,code,name){await page.fill('#join-code',code);await page.fill('#join-name',name);await page.click('#join-room button');await page.waitForSelector('#room-code').catch(async error=>{console.log('Join failure:',name,await page.locator('#live-status').innerText(),page.url());throw error;});}
  async function answer(page,key){await page.click(`[data-live-choice="${key}"]`);await page.click('[data-live-action=answer]');}
  let host,code;
@@ -62,7 +63,7 @@ const fixture=[...questions.filter(q=>q.subject==='Reading and Writing'&&q.diffi
   const headings=await Promise.all([host,alice,bob].map(p=>p.locator('.study>p').first().innerText()));assert.equal(new Set(headings).size,1);
   const firstQuestion=await alice.evaluate(async()=>{const f=await import('https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js');const r=(await f.getDoc(f.doc(f.getFirestore(undefined,'dosprep-rooms'),'rooms',location.hash.slice(1)))).data();return window.QUESTIONS.find(q=>q.id===r.questionIds[0]);});
   await denied(bob,'reveal',{code});await denied(bob,'spoofStatus',{code});await denied(alice,'forgeAnswer',{code,uid:bobUid});
-  await answer(alice,firstQuestion.correct);await alice.waitForFunction(()=>document.querySelector('[data-live-action=answer]')?.textContent.includes('submitted'));
+  await answer(alice,firstQuestion.correct);await alice.waitForFunction(()=>document.querySelector('[data-live-action=answer]')?.textContent.toLowerCase().includes('submitted'));
   await denied(host,'getAnswer',{code,uid:aliceUid});await denied(bob,'getAnswer',{code,uid:aliceUid});await denied(host,'listAnswers',{code});
   await denied(alice,'editAnswer',{code});
   assert.equal(await host.locator('.answer-reveal-list').count(),0);assert.equal(await bob.locator('.answer-reveal-list').count(),0);
@@ -85,11 +86,11 @@ const fixture=[...questions.filter(q=>q.subject==='Reading and Writing'&&q.diffi
   assert.equal((await raw(bob,'getAnswer',{code,uid:aliceUid})).data.answer,firstQuestion.correct);
   await denied(outsider,'getAnswer',{code,uid:aliceUid});
   await host.click('[data-live-action=next]');await alice.waitForSelector('[data-live-action=answer]');await bob.reload();await bob.waitForSelector('[data-live-action=answer]');console.log('Next round/reload completed');
-  assert.match(await bob.locator('.live-room-heading h1').innerText(),/Question 2/);assert.equal(await bob.locator('.choice.chosen').count(),0);
+  assert.match(await bob.locator('.bb-question-menu-button').innerText(),/Question 2/);assert.equal(await bob.locator('.choice.chosen').count(),0);
   assert.deepEqual((await raw(bob,'room',{code})).roundStartedAt,(await raw(host,'clock',{code,round:1})).startedAt);
   await bob.setViewportSize({width:390,height:844});assert.equal(await bob.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);await bob.screenshot({path:'tmp/live-mobile.png',fullPage:true});
-  host.once('dialog',d=>d.accept());await host.click('[data-live-action=reveal]');await bob.waitForSelector('.live-reveal');assert.match(await bob.locator('.answer-reveal-list').innerText(),/Unanswered/);
-  host.once('dialog',d=>d.accept());await host.click('[data-live-action=end]');await host.waitForSelector('[data-live-action=delete]');
+  host.once('dialog',d=>d.accept());await clickLive(host,'reveal');await bob.waitForSelector('.live-reveal');assert.match(await bob.locator('.answer-reveal-list').innerText(),/Unanswered/);
+  host.once('dialog',d=>d.accept());await clickLive(host,'end');await host.waitForSelector('[data-live-action=delete]');
   host.once('dialog',d=>d.accept());await host.click('[data-live-action=delete]');await host.waitForSelector('#create-room');await alice.waitForSelector('#create-room');await bob.waitForSelector('#create-room');
   console.log('First room deleted');
   // A second room covers numeric answers, a host who plays, lobby removal and joining again.
@@ -105,7 +106,7 @@ const fixture=[...questions.filter(q=>q.subject==='Reading and Writing'&&q.diffi
    else await answer(page,question.correct);
   }));
   await host.waitForSelector('.live-reveal');assert.equal(await host.locator('.answer-right').count(),2);
-  host.once('dialog',d=>d.accept());await host.click('[data-live-action=end]');await host.waitForSelector('[data-live-action=delete]');
+  host.once('dialog',d=>d.accept());await clickLive(host,'end');await host.waitForSelector('[data-live-action=delete]');
   host.once('dialog',d=>d.accept());await host.click('[data-live-action=delete]');await host.waitForSelector('#create-room');
   if(!production){
    // Faster correct answers score more; a disconnected host cannot block timeout reveal.
@@ -117,7 +118,7 @@ const fixture=[...questions.filter(q=>q.subject==='Reading and Writing'&&q.diffi
    await host.waitForFunction(()=>[...document.querySelectorAll('.live-leaderboard li strong')].every(el=>parseInt(el.textContent)>100));
    const points=await host.locator('.live-leaderboard li strong').allTextContents();assert.ok(parseInt(points[0])>parseInt(points[1]));
    await host.click('[data-live-action=next]');await alice.waitForSelector('[data-live-action=answer]');state=await raw(host,'room',{code});question=fixture.find(q=>q.id===state.questionIds[1]);
-   await answer(alice,question.correct==='A'?'B':'A');await alice.waitForFunction(()=>document.querySelector('[data-live-action=answer]')?.textContent.includes('submitted'));
+   await answer(alice,question.correct==='A'?'B':'A');await alice.waitForFunction(()=>document.querySelector('[data-live-action=answer]')?.textContent.toLowerCase().includes('submitted'));
    const token=await bob.evaluate(async sdk=>(await import(sdk+'firebase-auth.js')).getAuth().currentUser.getIdToken(),sdk);
    for(const page of [host,alice,bob])await page.evaluate(async sdk=>{const f=await import(sdk+'firebase-firestore.js');await f.disableNetwork(f.getFirestore(undefined,'dosprep-rooms'));},sdk);
    const prefix='projects/dosprep-study-a7f31/databases/dosprep-rooms/documents',rest='http://127.0.0.1:8080/v1/';
@@ -135,7 +136,7 @@ const fixture=[...questions.filter(q=>q.subject==='Reading and Writing'&&q.diffi
    assert.equal(await bob.locator('.answer-wrong').count(),2);assert.match(await bob.locator('.answer-reveal-list').innerText(),/Unanswered · \+0 pts/);
    await host.evaluate(async sdk=>{const f=await import(sdk+'firebase-firestore.js');await f.enableNetwork(f.getFirestore(undefined,'dosprep-rooms'));},sdk);await host.waitForSelector('.live-reveal');
    await host.click('[data-live-action=next]');await alice.waitForSelector('#live-timer');assert.match(await alice.locator('#live-timer').innerText(),production?/^1:(4[0-5]|3[0-9])$/:/^1:(40|39|38)$/);
-   host.once('dialog',d=>d.accept());await host.click('[data-live-action=end]');await host.waitForSelector('[data-live-action=delete]');host.once('dialog',d=>d.accept());await host.click('[data-live-action=delete]');await host.waitForSelector('#create-room');
+   host.once('dialog',d=>d.accept());await clickLive(host,'end');await host.waitForSelector('[data-live-action=delete]');host.once('dialog',d=>d.accept());await host.click('[data-live-action=delete]');await host.waitForSelector('#create-room');
    console.log('PASS: speed bonus ordering, server-enforced 100s cutoff, player-triggered timeout with offline host, zero wrong/unanswered points, new-round timer reset.');
   }
   // Anonymous room identity must preserve the existing guest solo progress store.

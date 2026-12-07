@@ -3,6 +3,7 @@
  const queueKey='dosprep-answer-queue';
  const normalizeEvent=event=>event.mode==='solo'&&/_retry_\d+$/.test(event.id)?{...event,timing:false,seconds:0,correct:false}:event;
  let queue=[],sink=null,sending=false,retryTimer=null,clock=null;
+ const clocks=new Map();
  try{queue=JSON.parse(localStorage.getItem(queueKey)||'[]').filter(e=>Date.now()-e.queuedAt<86400000).slice(-100).map(normalizeEvent);}catch{}
  function save(){try{localStorage.setItem(queueKey,JSON.stringify(queue));}catch{}}
  function flush(){if(clock?.since!==null&&clock?.since!==undefined){clock.ms+=Math.max(0,Date.now()-clock.since);clock.since=null;}}
@@ -19,11 +20,11 @@
  }
  function record(id,questionId,correct,mode,actualSeconds=Infinity){
   const matching=clock?.id===id;if(matching)flush();const seconds=matching?Math.max(1,Math.round(Math.min(clock.ms/1000,actualSeconds))):0;
-  const timing=matching&&seconds>=1&&seconds<=7200;if(matching)clock=null;
+  const timing=matching&&seconds>=1&&seconds<=7200;if(matching)clock=null;clocks.delete(id);
   enqueue({id,questionId,mode,timing,seconds:timing?seconds:0,correct:timing?Boolean(correct):false});
  }
  window.DosPrepAnswerEvents={
-  begin(id,questionId){if(clock?.id===id)return;clock={id,questionId,ms:0,since:document.hidden?null:Date.now(),paused:false};},
+  begin(id,questionId){if(clock?.id===id){clock.paused=false;resumeClock();return;}flush();if(clock)clocks.set(clock.id,clock);clock=clocks.get(id)||{id,questionId,ms:0,since:null,paused:false};clock.paused=false;resumeClock();},
   pause(){flush();if(clock)clock.paused=true;},
   resume(){if(clock)clock.paused=false;resumeClock();},
   solo(id,questionId,correct,actualSeconds){record(id,questionId,correct,'solo',actualSeconds);},

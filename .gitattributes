@@ -1,0 +1,4 @@
+# Generated content hashes refer to exact bytes on Windows and Linux.
+app/native-assets/** -text -diff
+app/question-content/** -text -diff
+app/question-index.js -text -diff

@@ -13,6 +13,15 @@ const migration=JSON.parse(await fs.readFile('migration.json','utf8'));
 const origin=process.env.DOSPREP_ORIGIN||migration.targetOrigin;
 if(!origin||new URL(origin).origin!==origin||!/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin))throw Error('Set DOSPREP_ORIGIN to the verified production Vercel origin.');
 const lock=JSON.parse(await fs.readFile('asset-lock.json','utf8'));
+const nativeManifest=JSON.parse(await fs.readFile('app/native-content-manifest.json','utf8'));
+if(nativeManifest.questions!==3769||nativeManifest.expected!==3769||nativeManifest.missing.length||nativeManifest.failures.length||nativeManifest.originalBankSha256!==lock.files['questions.js'].sha256)throw Error('Native question content is incomplete or does not match the original bank. Run the validated native-content import/build first.');
+const questionIndex=await fs.readFile('app/question-index.js');
+if(questionIndex.length!==nativeManifest.questionIndex.bytes||crypto.createHash('sha256').update(questionIndex).digest('hex')!==nativeManifest.questionIndex.sha256)throw Error('Question metadata index failed its integrity check.');
+for(const [relative,expected]of Object.entries({...nativeManifest.assets,...nativeManifest.shards})){
+ if(!/^(native-assets\/[a-f0-9]{24}\.(svg|png|jpg)|question-content\/[a-f0-9]{2}\.json)$/.test(relative))throw Error('Unsafe native asset path');
+ const data=await fs.readFile(path.join('app',relative));
+ if(data.length!==expected.bytes||crypto.createHash('sha256').update(data).digest('hex')!==expected.sha256)throw Error('Native content integrity mismatch: '+relative);
+}
 if(!/^[a-f0-9]{40}$/.test(lock.commit)||lock.repository!=='Surya-Mandalapu/reading-rush')throw Error('Invalid asset snapshot');
 await fs.rm(output,{recursive:true,force:true});await fs.mkdir(output,{recursive:true});
 for(const entry of await fs.readdir('app',{withFileTypes:true}))if(entry.name!=='assets'&&entry.name!=='questions.js')await fs.cp(path.join('app',entry.name),path.join(output,entry.name),{recursive:true});

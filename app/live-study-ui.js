@@ -5,11 +5,11 @@ const notes=new Map();
 export function roundNotes(key){
  if(!notes.has(key)){
   let value;try{value=JSON.parse(sessionStorage.getItem('dosprep-live-notes:'+key)||'null');}catch{}
-  notes.set(key,{marks:new Set(Array.isArray(value?.marks)?value.marks:[]),eliminated:new Set(Array.isArray(value?.eliminated)?value.eliminated:[])});
+  notes.set(key,{flagged:Boolean(value?.flagged),eliminationMode:Boolean(value?.eliminationMode),marks:new Set(Array.isArray(value?.marks)?value.marks:[]),eliminated:new Set(Array.isArray(value?.eliminated)?value.eliminated:[])});
  }
  return notes.get(key);
 }
-export function saveNotes(key){const n=roundNotes(key);try{sessionStorage.setItem('dosprep-live-notes:'+key,JSON.stringify({marks:[...n.marks],eliminated:[...n.eliminated]}));}catch{}}
+export function saveNotes(key){const n=roundNotes(key);try{sessionStorage.setItem('dosprep-live-notes:'+key,JSON.stringify({flagged:n.flagged,eliminationMode:n.eliminationMode,marks:[...n.marks],eliminated:[...n.eliminated]}));}catch{}}
 export function livePassage(q,key){
  const n=roundNotes(key);
  return `<div class="highlight-tools"><span class="auto-highlight-label">▰ Select text to highlight</span><button data-live-clear-highlights>Clear highlights</button><small>Highlights and crossed-out choices are private to you.</small></div><div id="live-highlight-status" role="status"></div>`+q.passage.map((src,part)=>`<div class="document" data-live-notes="${esc(key)}"><img class="pdf-img" src="${esc(src)}" alt="Question ${esc(q.id)}" draggable="false"><div class="word-layer">${(q.passageText?.[part]||[]).map((w,i)=>`<span data-word="${part}:${i}" class="word ${n.marks.has(part+':'+i)?'highlighted':''}" style="left:${w.x}%;top:${w.y}%;width:${w.w}%;height:${w.h}%;font-size:${w.font}cqw">${esc(w.text)} </span>`).join('')}</div></div>`).join('');

@@ -13,6 +13,11 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
  assert.equal(queue.length,4,'Keep every submission, including retries');
  for(const retry of queue.filter(e=>e.id.includes('_retry_')))assert.deepEqual({timing:retry.timing,seconds:retry.seconds,correct:retry.correct},{timing:false,seconds:0,correct:false});
  assert.deepEqual(queue.filter(e=>e.timing).map(e=>e.seconds),[5,6]);
+ // Returning to an unfinished question excludes time spent reviewing another.
+ bridge.begin('solo_return_0','deadbeef');now+=4000;bridge.pause();
+ bridge.begin('solo_review_1','cafebabe');now+=20000;bridge.pause();
+ bridge.begin('solo_return_0','deadbeef');now+=3000;bridge.solo('solo_return_0','deadbeef',true,7);
+ assert.equal(JSON.parse(storage.get('dosprep-answer-queue')).find(e=>e.id==='solo_return_0').seconds,7);
 
  // Execute the actual contribution function against an in-memory batch adapter.
  // No Firebase requests or real visitor/answer statistics are created.
