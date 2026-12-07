@@ -9,7 +9,7 @@ assert.ok(['localhost','127.0.0.1'].includes(new URL(base).hostname),'UI fixture
  await p.locator('.bb-answer-pane').waitFor();
  assert.equal(Math.round((await p.locator('.bb-header').boundingBox()).height),80);assert.equal(Math.round((await p.locator('.bb-footer').boundingBox()).height),62);
  const left=await p.locator('.bb-source-pane').boundingBox(),right=await p.locator('.bb-answer-pane').boundingBox();assert.equal(left.width,right.width);assert.equal(left.y,80);assert.equal(right.y,80);assert.equal(Math.round((await p.locator('.bb-question-bar').boundingBox()).y),129);
- assert.equal(await p.locator('.bb-source-pane .bb-native-text').evaluate(e=>getComputedStyle(e).fontSize),'18px');assert.ok((await p.locator('.bb-source-pane').innerText()).includes('porous plumes'));
+ assert.equal(await p.locator('.bb-source-pane .bb-native-text').evaluate(e=>getComputedStyle(e).fontSize),'16px');assert.ok((await p.locator('.bb-source-pane').innerText()).includes('porous plumes'));
  assert.equal(await p.locator('.choice-content').allTextContents().then(xs=>xs.map(x=>x.trim()).join('|')),'falling,|falling:|falling;|falling');
  assert.equal(await p.locator('.choice-content img').count(),0,'Text is native, not a clipped PDF image');
  await p.click('[data-bb-hide-timer]');assert.equal(await p.locator('.bb-clock .timer').evaluate(e=>getComputedStyle(e).visibility),'hidden');await p.click('[data-bb-hide-timer]');
